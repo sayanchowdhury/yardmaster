@@ -60,10 +60,7 @@ Useful options:
 Retag a release with optional repo refs:
 
 ```bash
-yardmaster retag alpha:3800.0.0 --force \
-  --scripts-ref <commit> \
-  --overlay-ref <commit> \
-  --portage-ref <commit>
+yardmaster retag alpha:3800.0.0
 ```
 
 ### Status
