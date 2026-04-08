@@ -27,5 +27,5 @@ templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 root_doc = "index"
 
-html_theme = "alabaster"
+html_theme = "shibuya"
 html_static_path = ["_static"]
