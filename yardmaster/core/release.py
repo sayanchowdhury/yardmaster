@@ -8,6 +8,7 @@ from typing import Callable
 from rich.console import Console
 
 from yardmaster.config import Config
+from yardmaster.core.state import get_completed_steps, mark_step_completed
 from yardmaster.core.validator import ReleaseValidator
 from yardmaster.core.version import Channel, Version
 from yardmaster.services.git import GitService
@@ -120,6 +121,7 @@ class ReleaseManager:
         phase: str,
         force: bool = False,
         skip_jenkins: bool = False,
+        state_path: Path | None = None,
     ) -> None:
         self.validate(specs)
 
@@ -132,7 +134,10 @@ class ReleaseManager:
 
         phases = ["pre", "post"] if phase == "all" else [phase]
         for current_phase in phases:
-            self._run_steps(current_phase, specs, force=force, skip_jenkins=skip_jenkins)
+            self._run_steps(
+                current_phase, specs, force=force, skip_jenkins=skip_jenkins,
+                state_path=state_path,
+            )
 
         console.print("[green]✓[/green] Done.")
 
@@ -142,7 +147,12 @@ class ReleaseManager:
         self.run(specs, phase="all", force=force, skip_jenkins=skip_jenkins)
 
     def _run_steps(
-        self, phase: str, specs: Sequence[ReleaseSpec], force: bool, skip_jenkins: bool
+        self,
+        phase: str,
+        specs: Sequence[ReleaseSpec],
+        force: bool,
+        skip_jenkins: bool,
+        state_path: Path | None = None,
     ) -> None:
         phase_steps = self.steps_by_phase.get(phase, [])
         if not phase_steps:
@@ -150,10 +160,18 @@ class ReleaseManager:
                 console.print(f"[yellow]No {phase} steps configured.[/yellow]")
             return
 
+        completed = get_completed_steps(state_path) if state_path else []
+
         for step in phase_steps:
+            step_key = f"{phase}:{step.name}"
+            if step_key in completed:
+                console.print(f"[dim]Skipping[/dim] {step.name} [dim](already completed)[/dim]")
+                continue
             if self.verbose:
                 console.print(f"[cyan]Step[/cyan]: {step.name}")
             step.action(self, specs, force, skip_jenkins)
+            if state_path and not self.dry_run:
+                mark_step_completed(step_key, state_path)
 
     # Alpha major releases (stream 0, revision 0) require a new branch based on
     # the epoch. Maintenance releases and non-alpha channels skip this step.

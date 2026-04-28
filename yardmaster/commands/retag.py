@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import click
 from rich.console import Console
 
 from yardmaster.config import load_config
+from yardmaster.core.state import load_release_state, resolve_state_path
 from yardmaster.core.version import Channel, Version
 from yardmaster.services.runner import CommandRunner
 from yardmaster.services.sdk import SDKService
 from yardmaster.utils.http import HttpClient
 
 console = Console()
-STATE_PATH = Path(".yardmaster/release.json")
 
 
 @click.command(help="Retag the ongoing release for a channel.")
@@ -33,10 +32,9 @@ def retag_command(
 ) -> None:
     _ = force
     cfg = load_config(config)
+    state_path = resolve_state_path(cfg)
     ch = Channel(channel)
-    if not STATE_PATH.exists():
-        raise click.ClickException(f"Release state not found: {STATE_PATH}")
-    state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    state = load_release_state(state_path)
     versions = state.get("versions")
     if not isinstance(versions, dict) or ch.value not in versions:
         raise click.ClickException(f"No ongoing release for channel {ch.value}.")

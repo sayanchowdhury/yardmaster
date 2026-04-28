@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import json
 import re
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlparse
 
 import click
@@ -12,12 +10,16 @@ from rich.console import Console
 
 from yardmaster.config import Config, load_config
 from yardmaster.core.release import ReleaseManager, ReleaseSpec
+from yardmaster.core.state import (
+    load_release_state,
+    resolve_state_path,
+    save_release_state,
+    update_release_state,
+)
 from yardmaster.core.version import Version
-from yardmaster.services.git import GitService
 from yardmaster.utils.http import HttpClient
 
 console = Console()
-STATE_PATH = Path(".yardmaster/release.json")
 ISSUE_TITLE_RE = re.compile(r"\b(alpha|beta|stable|lts)\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE)
 EPOCH_BASE_DATE = date(2013, 7, 1)
 
@@ -49,25 +51,6 @@ def _extract_versions_from_title(title: str) -> dict[str, str]:
     return versions
 
 
-def _load_release_state() -> dict[str, Any]:
-    if not STATE_PATH.exists():
-        raise click.ClickException(f"Release state not found: {STATE_PATH}")
-    state: dict[str, Any] = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    return state
-
-
-def _save_release_state(state: dict[str, Any]) -> None:
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def _update_release_state(status: str) -> None:
-    state = _load_release_state()
-    state["status"] = status
-    state["updated_at"] = datetime.now(timezone.utc).isoformat()
-    _save_release_state(state)
-
-
 def _issue_api_url(issue_url: str) -> tuple[str, str]:
     owner, repo, issue_id = _parse_issue_url(issue_url)
     return issue_id, f"https://api.github.com/repos/{owner}/{repo}/issues/{issue_id}"
@@ -89,7 +72,7 @@ def _fetch_issue_title(http: HttpClient, issue_url: str) -> str:
     return title
 
 
-def _specs_from_state(state: dict[str, Any], http: HttpClient, skip_issue_check: bool) -> list[str]:
+def _specs_from_state(state: dict[str, object], http: HttpClient, skip_issue_check: bool) -> list[str]:
     versions = state.get("versions")
     if not isinstance(versions, dict) or not versions:
         raise click.ClickException("Release state has no versions.")
@@ -163,15 +146,16 @@ def _run_release(
     verbose: bool,
 ) -> None:
     cfg = load_config(config)
+    state_path = resolve_state_path(cfg)
     if not specs:
         if verbose:
-            console.print(f"[cyan]Using stored release state from {STATE_PATH}[/cyan]")
+            console.print(f"[cyan]Using stored release state from {state_path}[/cyan]")
         http = _build_http_client(cfg)
-        specs = _specs_from_state(_load_release_state(), http, skip_issue_check)
+        specs = _specs_from_state(load_release_state(state_path), http, skip_issue_check)
 
     manager = ReleaseManager(cfg, dry_run=dry_run, verbose=verbose)
     parsed = _reconcile_alpha_epoch(manager.parse_specs(specs), verbose)
-    manager.run(parsed, phase=phase, force=force, skip_jenkins=skip_jenkins)
+    manager.run(parsed, phase=phase, force=force, skip_jenkins=skip_jenkins, state_path=state_path)
 
 
 @click.group(
@@ -243,8 +227,10 @@ def release_run(
     if phase_pre == phase_post:
         raise click.ClickException("Choose exactly one of --pre or --post.")
     phase = "pre" if phase_pre else "post"
+    cfg = load_config(config)
+    state_path = resolve_state_path(cfg)
     if phase == "post":
-        state = _load_release_state()
+        state = load_release_state(state_path)
         if state.get("status") != "in_progress":
             raise click.ClickException(
                 "Post-release steps require a completed pre-release run. Run `yardmaster release run --pre` first."
@@ -261,32 +247,36 @@ def release_run(
     )
     if not dry_run:
         if phase == "pre":
-            _update_release_state("in_progress")
+            update_release_state("in_progress", state_path)
         elif phase == "post":
-            _update_release_state("completed")
+            update_release_state("completed", state_path)
 
 
 @release_command.command("complete", help="Mark the current release as completed.")
-def release_complete() -> None:
-    state = _load_release_state()
+@click.option(
+    "-c", "--config", type=click.Path(exists=True, path_type=Path), default=".yardmaster.yaml"
+)
+def release_complete(config: Path) -> None:
+    cfg = load_config(config)
+    state_path = resolve_state_path(cfg)
+    state = load_release_state(state_path)
     status = state.get("status")
     if status == "completed":
         console.print("[yellow]Release is already marked as completed.[/yellow]")
         return
-    _update_release_state("completed")
+    update_release_state("completed", state_path)
     console.print("[green]✓[/green] Release marked as completed.")
 
 
 @release_command.command("init", help="Initialize release state from a GitHub issue.")
 @click.argument("issue_url", required=True)
 @click.option(
-    "--dry-run", is_flag=True, help="Show what would be done without writing state or git changes"
+    "--dry-run", is_flag=True, help="Show what would be done without writing state"
 )
-@click.option("--force", is_flag=True, help="Overwrite existing release state and tag")
-@click.option("--no-push", is_flag=True, help="Do not push commit/tag to origin")
+@click.option("--force", is_flag=True, help="Overwrite existing release state")
 @click.pass_context
 def release_init(
-    ctx: click.Context, issue_url: str, dry_run: bool, force: bool, no_push: bool
+    ctx: click.Context, issue_url: str, dry_run: bool, force: bool
 ) -> None:
     cfg_path = Path(".yardmaster.yaml")
     verbose = False
@@ -295,21 +285,16 @@ def release_init(
         verbose = ctx.obj.get("verbose", False)
 
     cfg = load_config(cfg_path)
+    state_path = resolve_state_path(cfg)
     http = _build_http_client(cfg)
     if verbose:
         console.print(f"[cyan]Fetching issue metadata from {issue_url}[/cyan]")
     issue_id, _api_url = _issue_api_url(issue_url)
     title = _fetch_issue_title(http, issue_url)
     versions = _extract_versions_from_title(title)
-    if verbose:
-        console.print(f"[cyan]Parsed versions from issue title: {versions}[/cyan]")
 
-    tag_name = f"release-{issue_id}"
-    git = GitService()
-    git.ensure_repo()
-    tag_already_exists = git.tag_exists(tag_name)
-    existing_state = _load_release_state() if STATE_PATH.exists() else None
-    if existing_state and not force:
+    if state_path.exists() and not force:
+        existing_state = load_release_state(state_path)
         if (
             existing_state.get("issue_url") != issue_url
             or existing_state.get("versions") != versions
@@ -317,8 +302,6 @@ def release_init(
             raise click.ClickException(
                 f"Release state already exists and differs from issue {issue_id}. Use --force to overwrite."
             )
-        if tag_already_exists and verbose:
-            console.print(f"[cyan]Existing tag {tag_name} found; reusing it.[/cyan]")
 
     now = datetime.now(timezone.utc).isoformat()
     state = {
@@ -331,50 +314,14 @@ def release_init(
         "updated_at": now,
     }
     if dry_run:
-        console.print("[cyan]Dry-run[/cyan]: release init will perform the following actions:")
-        console.print(f"  • Write state to {STATE_PATH}")
-        console.print(f"  • Commit {STATE_PATH}")
-        console.print(f"  • Tag {tag_name}")
-        if no_push:
-            console.print("  • Skip pushing to origin (--no-push)")
-        else:
-            console.print("  • Push commit and tag to origin")
-        if verbose:
-            console.print(f"[cyan]Computed state[/cyan]: {state}")
-        return
-    if verbose:
-        console.print(f"[cyan]Writing release state to {STATE_PATH}[/cyan]")
-    _save_release_state(state)
-
-    if git.paths_changed([STATE_PATH]):
-        if verbose:
-            console.print("[cyan]Committing release state[/cyan]")
-        git.add_paths([STATE_PATH])
-        git.commit_paths([STATE_PATH], f"chore: init release state for issue {issue_id}")
-    else:
-        console.print("[yellow]Release state unchanged; skipping commit.[/yellow]")
-    if verbose:
-        console.print(f"[cyan]Creating tag {tag_name}[/cyan]")
-    if tag_already_exists and not force:
-        if verbose:
-            console.print(f"[cyan]Tag {tag_name} already exists; skipping creation.[/cyan]")
-    else:
-        git.create_tag(tag_name, f"Yardmaster release init for {issue_url}", force=force)
-
-    if no_push:
-        console.print("[yellow]Skipped pushing release state and tag.[/yellow]")
+        console.print(f"[cyan]Dry-run[/cyan]: would write state to {state_path}:")
+        for ch in CHANNEL_ORDER:
+            if ch in versions:
+                console.print(f"  {ch}: {versions[ch]}")
         return
 
-    try:
-        git.get_remote_url("origin")
-    except RuntimeError as exc:
-        raise click.ClickException("Git remote 'origin' not found; cannot push.") from exc
-
-    if verbose:
-        console.print("[cyan]Pushing commit to origin[/cyan]")
-    git.push_ref("origin", "HEAD")
-    if verbose:
-        console.print(f"[cyan]Pushing tag {tag_name} to origin[/cyan]")
-    git.push_ref("origin", tag_name)
-    if verbose:
-        console.print(f"[green]Pushed release state and tag {tag_name} to origin.[/green]")
+    save_release_state(state, state_path)
+    console.print(f"[green]Release state saved to {state_path}[/green]")
+    for ch in CHANNEL_ORDER:
+        if ch in versions:
+            console.print(f"  {ch}: {versions[ch]}")

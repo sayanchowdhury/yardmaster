@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
+
+EPOCH_BASE_DATE = date(2013, 7, 1)
 
 
 class Channel(str, Enum):
@@ -42,3 +45,10 @@ class Version:
 
     def __str__(self) -> str:
         return f"{self.epoch}.{self.stream}.{self.revision}"
+
+
+def days_since_epoch(target: date | None = None) -> int:
+    """Return the number of days between EPOCH_BASE_DATE and *target* (default: today)."""
+    if target is None:
+        target = date.today()
+    return (target - EPOCH_BASE_DATE).days

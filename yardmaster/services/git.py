@@ -38,13 +38,17 @@ class GitService:
     def tag_exists(self, tag: str) -> bool:
         try:
             self._run(["rev-parse", "--verify", f"refs/tags/{tag}"])
-        except subprocess.CalledProcessError:
+        except RuntimeError:
             return False
         return True
 
-    def add_paths(self, paths: Iterable[Path]) -> None:
+    def add_paths(self, paths: Iterable[Path], force: bool = False) -> None:
         self.ensure_repo()
-        self._run(["add", "--", *[str(p) for p in paths]])
+        args = ["add"]
+        if force:
+            args.append("--force")
+        args.extend(["--", *[str(p) for p in paths]])
+        self._run(args)
 
     def commit_paths(self, paths: Iterable[Path], message: str) -> None:
         self.ensure_repo()

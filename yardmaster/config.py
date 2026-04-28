@@ -16,6 +16,7 @@ class PathsConfig(BaseModel):
     build_scripts: str = "./flatcar-build-scripts"
     scripts: str = "./scripts"
     workspace: str = "~/.yardmaster/workspace"
+    state_file: str = ".yardmaster/release.json"
 
 
 class JenkinsConfig(BaseModel):

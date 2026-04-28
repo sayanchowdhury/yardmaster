@@ -7,6 +7,7 @@ import click
 from rich.console import Console
 
 from yardmaster import __version__
+from yardmaster.commands.epoch import epoch_command
 from yardmaster.commands.jenkins import jenkins_command
 from yardmaster.commands.release import release_command
 from yardmaster.commands.retag import retag_command
@@ -35,6 +36,11 @@ CONFIG_ENV_VAR = "YARDMASTER_CONFIG"
 def cli(ctx: click.Context, config: Path | None, verbose: bool) -> None:
     """🚂 Yardmaster - Flatcar Container Linux Release Management Tool"""
     ctx.ensure_object(dict)
+    ctx.obj["verbose"] = verbose
+
+    # Commands that don't need configuration
+    if ctx.invoked_subcommand in ("epoch",):
+        return
 
     if config is None:
         config = Path(CONFIG_FILE)
@@ -48,11 +54,11 @@ def cli(ctx: click.Context, config: Path | None, verbose: bool) -> None:
         sys.exit(1)
 
     ctx.obj["config"] = load_config(config)
-    ctx.obj["verbose"] = verbose
     log_level = "DEBUG" if verbose else ctx.obj["config"].logging.level
     setup_logger(log_level, fmt=ctx.obj["config"].logging.format)
 
 
+cli.add_command(epoch_command, name="epoch")
 cli.add_command(release_command, name="release")
 cli.add_command(jenkins_command, name="jenkins")
 cli.add_command(retag_command, name="retag")

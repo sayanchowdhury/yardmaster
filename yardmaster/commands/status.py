@@ -8,12 +8,12 @@ from rich.console import Console
 from tabulate import tabulate
 
 from yardmaster.config import load_config
+from yardmaster.core.state import load_release_state, resolve_state_path
 from yardmaster.core.version import Channel, Version
 from yardmaster.services.sdk import SDKService
 from yardmaster.utils.http import HttpClient
 
 console = Console()
-STATE_PATH = Path(".yardmaster/release.json")
 
 
 @click.command(help="Show channel status.")
@@ -25,19 +25,20 @@ STATE_PATH = Path(".yardmaster/release.json")
 )
 def status_command(channels: list[str], show_sdk: bool, as_json: bool, config: Path) -> None:
     cfg = load_config(config)
+    state_path = resolve_state_path(cfg)
 
     selected = [Channel(c) for c in channels] if channels else [Channel(k) for k in cfg.channels]
     planned_versions: dict[str, str] = {}
     release_status = ""
-    if STATE_PATH.exists():
+    if state_path.exists():
         try:
-            state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            state = load_release_state(state_path)
             versions = state.get("versions")
             if isinstance(versions, dict):
                 planned_versions = {k: str(v) for k, v in versions.items()}
             release_status = state.get("status", "")
-        except json.JSONDecodeError:
-            pass  # corrupt state file — proceed without planned versions
+        except (json.JSONDecodeError, FileNotFoundError):
+            pass  # corrupt or missing state file — proceed without planned versions
 
     http = HttpClient(
         timeout=cfg.network.timeout,
