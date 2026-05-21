@@ -7,6 +7,7 @@ import click
 from rich.console import Console
 
 from yardmaster import __version__
+from yardmaster.commands.config import config_command
 from yardmaster.commands.epoch import epoch_command
 from yardmaster.commands.jenkins import jenkins_command
 from yardmaster.commands.release import release_command
@@ -39,25 +40,30 @@ def cli(ctx: click.Context, config: Path | None, verbose: bool) -> None:
     ctx.obj["verbose"] = verbose
 
     # Commands that don't need configuration
-    if ctx.invoked_subcommand in ("epoch",):
+    if ctx.invoked_subcommand in ("epoch", "config"):
         return
 
     if config is None:
-        config = Path(CONFIG_FILE)
-
-    if not config.exists():
-        console.print(f"[red]Error: Config file not found: {config}[/red]")
-        console.print(
-            "Copy [cyan].yardmaster.yaml.sample[/cyan] to "
-            f"[cyan]{CONFIG_FILE}[/cyan] and update the values."
-        )
-        sys.exit(1)
+        local = Path(CONFIG_FILE)
+        global_ = Path.home() / ".yardmaster.yaml"
+        if local.exists():
+            config = local
+        elif global_.exists():
+            config = global_
+        else:
+            console.print(f"[red]Error: Config file not found: {CONFIG_FILE}[/red]")
+            console.print(
+                "Run [cyan]yardmaster config init[/cyan] to create a global config, or "
+                f"copy [cyan].yardmaster.yaml.sample[/cyan] to [cyan]{CONFIG_FILE}[/cyan]."
+            )
+            sys.exit(1)
 
     ctx.obj["config"] = load_config(config)
     log_level = "DEBUG" if verbose else ctx.obj["config"].logging.level
     setup_logger(log_level, fmt=ctx.obj["config"].logging.format)
 
 
+cli.add_command(config_command, name="config")
 cli.add_command(epoch_command, name="epoch")
 cli.add_command(release_command, name="release")
 cli.add_command(jenkins_command, name="jenkins")

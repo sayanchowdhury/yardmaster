@@ -88,7 +88,14 @@ class Config(BaseModel):
     @classmethod
     def load(cls, config_path: Path | None = None) -> Config:
         if config_path is None:
-            config_path = Path.cwd() / ".yardmaster.yaml"
+            local = Path.cwd() / ".yardmaster.yaml"
+            global_ = Path.home() / ".yardmaster.yaml"
+            if local.exists():
+                config_path = local
+            elif global_.exists():
+                config_path = global_
+            else:
+                config_path = local  # will trigger FileNotFoundError below
         if not config_path.exists():
             raise FileNotFoundError(f"Config file not found: {config_path}")
         with config_path.open("r", encoding="utf-8") as f:
